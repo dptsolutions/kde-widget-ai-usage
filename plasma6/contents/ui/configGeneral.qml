@@ -9,15 +9,33 @@ import org.kde.kirigami as Kirigami
 Kirigami.FormLayout {
     id: page
     property alias cfg_codexPath: pathField.text
+    property alias cfg_claudePath: claudePathField.text
+    property string cfg_provider: "codex"
     property int cfg_refreshInterval: 60000
     property color cfg_fiveHourColor: "transparent"
     property color cfg_weeklyColor: "transparent"
     Charts.ColorGradientSource { id: defaultColors; baseColor: Kirigami.Theme.highlightColor; itemCount: 2 }
     readonly property color effectiveFiveHourColor: cfg_fiveHourColor.a > 0 ? cfg_fiveHourColor : defaultColors.colors[0]
     readonly property color effectiveWeeklyColor: cfg_weeklyColor.a > 0 ? cfg_weeklyColor : defaultColors.colors[1]
+    Controls.ComboBox {
+        id: providerBox
+        Kirigami.FormData.label: "Provider:"
+        textRole: "label"
+        valueRole: "value"
+        model: [{label: "Codex", value: "codex"}, {label: "Claude", value: "claude"}]
+        currentIndex: Math.max(0, indexOfValue(page.cfg_provider))
+        onActivated: page.cfg_provider = currentValue
+    }
     RowLayout {
         Kirigami.FormData.label: "Codex install path:"
+        visible: page.cfg_provider !== "claude"
         Controls.TextField { id: pathField; Layout.fillWidth: true; placeholderText: "Automatic discovery" }
+        Controls.Button { text: "Browse…"; onClicked: picker.open() }
+    }
+    RowLayout {
+        Kirigami.FormData.label: "Claude Code install path:"
+        visible: page.cfg_provider === "claude"
+        Controls.TextField { id: claudePathField; Layout.fillWidth: true; placeholderText: "Automatic discovery" }
         Controls.Button { text: "Browse…"; onClicked: picker.open() }
     }
     Controls.ComboBox {
@@ -62,8 +80,8 @@ Kirigami.FormLayout {
     }
     FileDialog {
         id: picker
-        title: "choose Codex binary"
+        title: page.cfg_provider === "claude" ? "Choose Claude Code binary" : "Choose Codex binary"
         fileMode: FileDialog.OpenFile
-        onAccepted: pathField.text = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
+        onAccepted: (page.cfg_provider === "claude" ? claudePathField : pathField).text = decodeURIComponent(selectedFile.toString().replace(/^file:\/\//, ""))
     }
 }

@@ -11,9 +11,11 @@ DIST = ROOT / "dist"
 
 def build(version: int) -> Path:
     package = ROOT / f"plasma{version}"
-    (package / "contents/code/codex_usage.py").write_bytes((ROOT / "codex_usage.py").read_bytes())
+    helper = package / "contents/code/usage_bridge.py"
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.write_bytes((ROOT / "usage_bridge.py").read_bytes())
     DIST.mkdir(exist_ok=True)
-    archive = DIST / f"codex-usage-plasma{version}.plasmoid"
+    archive = DIST / f"ai-usage-plasma{version}.plasmoid"
     with ZipFile(archive, "w", ZIP_DEFLATED) as output:
         for path in sorted(package.rglob("*")):
             if path.is_file():

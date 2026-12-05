@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local, read-only Codex usage bridge for the Plasma widget."""
+"""Local, read-only Codex and Claude usage bridge for the Plasma widget."""
 
 from __future__ import annotations
 
@@ -14,6 +14,9 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -27,39 +30,65 @@ DEFAULT_PATHS = (
     "/usr/bin/codex",
     "/usr/lib/chatgpt/resources/codex",
 )
-CLIENT_INFO = {"name": "kde_codex_usage_widget", "title": "Codex usage widget", "version": "0.1.0"}
+CLAUDE_DEFAULT_PATHS = (
+    "~/.local/bin/claude",
+    "~/.claude/local/claude",
+    "~/.npm-global/bin/claude",
+    "/usr/local/bin/claude",
+    "/usr/bin/claude",
+)
+CLIENT_INFO = {"name": "kde_ai_usage_widget", "title": "AI usage widget", "version": "0.2.0"}
+CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+CLAUDE_HEADERS = {"anthropic-beta": "oauth-2025-04-20", "User-Agent": "ai-usage-widget/0.2"}
+CLAUDE_MIN_INTERVAL = 60
+TOKEN_EXPIRY_MARGIN = 60
 
 
 def runtime_socket() -> Path:
-    base = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/codex-usage-{os.getuid()}")
-    directory = base / "codex-usage-widget"
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/ai-usage-{os.getuid()}")
+    directory = base / "ai-usage-widget"
     try:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     except OSError:
-        directory = Path(f"/tmp/codex-usage-{os.getuid()}")
+        directory = Path(f"/tmp/ai-usage-{os.getuid()}")
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077:
         raise RuntimeError("Unsafe runtime directory permissions")
     return directory / "bridge.sock"
 
 
-def validate_binary(path: str) -> bool:
+def _version_matches(path: str, pattern: str) -> bool:
     candidate = Path(path).expanduser()
     if not candidate.is_file() or not os.access(candidate, os.X_OK):
         return False
     try:
         result = subprocess.run(
-            [str(candidate), "--version"], capture_output=True, text=True, timeout=5, check=False
+            [str(candidate), "--version"], capture_output=True, text=True, timeout=10, check=False
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
-    return result.returncode == 0 and re.search(r"(?m)^codex-cli\s+\S+", result.stdout) is not None
+    return result.returncode == 0 and re.search(pattern, result.stdout) is not None
 
 
-def resolve_binary(custom_path: str, validator=validate_binary) -> str | None:
+def validate_binary(path: str) -> bool:
+    return _version_matches(path, r"(?m)^codex-cli\s+\S+")
+
+
+def validate_claude_binary(path: str) -> bool:
+    return _version_matches(path, r"\(Claude Code\)")
+
+
+PROVIDERS = {
+    "codex": {"name": "codex", "default_paths": DEFAULT_PATHS, "validator": validate_binary},
+    "claude": {"name": "claude", "default_paths": CLAUDE_DEFAULT_PATHS, "validator": validate_claude_binary},
+}
+
+
+def resolve_binary(custom_path: str, validator=validate_binary, name: str = "codex",
+                   default_paths=DEFAULT_PATHS) -> str | None:
     if custom_path:
         return str(Path(custom_path).expanduser()) if validator(custom_path) else None
-    candidates = [shutil.which("codex"), *(str(Path(p).expanduser()) for p in DEFAULT_PATHS)]
+    candidates = [shutil.which(name), *(str(Path(p).expanduser()) for p in default_paths)]
     for candidate in candidates:
         if candidate and validator(candidate):
             return candidate
@@ -78,6 +107,66 @@ def classify_windows(result: dict) -> dict:
             used = max(0, min(100, int(item.get("usedPercent", 0))))
             windows[key] = {"remaining": 100 - used, "used": used, "resets_at": item.get("resetsAt")}
     return windows
+
+
+def credentials_path() -> Path:
+    base = os.environ.get("CLAUDE_CONFIG_DIR")
+    return (Path(base).expanduser() if base else Path.home() / ".claude") / ".credentials.json"
+
+
+def read_claude_token() -> tuple[str, float] | None:
+    """Return (access token, expiry in epoch seconds), reading the file without modifying it."""
+    try:
+        data = json.loads(credentials_path().read_text())
+    except (OSError, ValueError):
+        return None
+    oauth = data.get("claudeAiOauth") if isinstance(data, dict) else None
+    if not isinstance(oauth, dict) or not oauth.get("accessToken"):
+        return None
+    try:
+        expires_at = int(oauth.get("expiresAt") or 0) / 1000
+    except (TypeError, ValueError):
+        expires_at = 0
+    return str(oauth["accessToken"]), expires_at
+
+
+def parse_timestamp(value) -> int | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
+    except ValueError:
+        return None
+
+
+def classify_claude(result: dict) -> dict:
+    windows = {"five_hour": None, "weekly": None}
+    for source, key in (("five_hour", "five_hour"), ("seven_day", "weekly")):
+        item = result.get(source)
+        if not isinstance(item, dict) or item.get("utilization") is None:
+            continue
+        used = max(0, min(100, round(float(item["utilization"]))))
+        windows[key] = {"remaining": 100 - used, "used": used, "resets_at": parse_timestamp(item.get("resets_at"))}
+    return windows
+
+
+def fetch_claude_usage(token: str) -> dict:
+    request = urllib.request.Request(
+        CLAUDE_USAGE_URL, headers={**CLAUDE_HEADERS, "Authorization": f"Bearer {token}"}
+    )
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read().decode())
+
+
+def refresh_claude_login(binary: str) -> None:
+    """Let Claude Code refresh its own OAuth token; the widget never writes credentials."""
+    try:
+        subprocess.run(
+            [binary, "auth", "status"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=15, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 class CodexSession:
@@ -143,57 +232,92 @@ class Bridge:
     def __init__(self):
         self.lock = threading.Lock()
         self.session: CodexSession | None = None
-        self.cache: dict[str, tuple[float, dict]] = {}
-        self.validation_cache: dict[str, tuple[tuple[int, int, int, int], bool]] = {}
+        self.cache: dict[tuple[str, str], tuple[float, dict]] = {}
+        self.validation_cache: dict[tuple[str, str], tuple[tuple[int, int, int, int], bool]] = {}
         self.last_access = time.monotonic()
 
-    def cached_validation(self, path: str) -> bool:
+    def cached_validation(self, path: str, validator=validate_binary) -> bool:
         candidate = Path(path).expanduser()
         try:
             stat = candidate.stat()
             signature = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
         except OSError:
             return False
-        cached = self.validation_cache.get(str(candidate))
+        key = (validator.__name__, str(candidate))
+        cached = self.validation_cache.get(key)
         if cached and cached[0] == signature:
             return cached[1]
-        valid = validate_binary(str(candidate))
-        self.validation_cache[str(candidate)] = (signature, valid)
+        valid = validator(str(candidate))
+        self.validation_cache[key] = (signature, valid)
         return valid
 
     def handle(self, request: dict) -> dict:
         with self.lock:
             self.last_access = time.monotonic()
+            provider = request.get("provider") or "codex"
+            spec = PROVIDERS.get(provider)
+            if spec is None:
+                return {"status": "error", "message": f"Unknown provider: {provider}", "five_hour": None, "weekly": None}
             path = request.get("path", "")
             if request.get("command") == "validate":
-                return {"valid": not path or validate_binary(path)}
-            binary = resolve_binary(path, self.cached_validation)
+                return {"valid": not path or spec["validator"](path)}
+            binary = resolve_binary(
+                path, lambda p: self.cached_validation(p, spec["validator"]), spec["name"], spec["default_paths"]
+            )
             if not binary:
                 return {"status": "missing", "five_hour": None, "weekly": None}
             interval = max(1, int(request.get("interval_ms", 60000))) / 1000
-            cached = self.cache.get(binary)
+            if provider == "claude":
+                interval = max(interval, CLAUDE_MIN_INTERVAL)
+            cached = self.cache.get((provider, binary))
             if cached and time.monotonic() - cached[0] < interval:
                 return cached[1]
-            try:
-                if self.session is None or self.session.binary != binary or self.session.process.poll() is not None:
-                    if self.session is not None:
-                        self.session.close()
-                    self.session = CodexSession(binary)
-                response = self.session.request("account/rateLimits/read", {"excludeResetCreditDetails": True})
-                if "error" in response:
-                    message = str(response["error"].get("message", ""))
-                    if "authentication required" in message.lower():
-                        return {"status": "auth", "five_hour": None, "weekly": None}
-                    raise RuntimeError(message or "Codex usage query failed")
-                windows = classify_windows(response.get("result") or {})
-                value = {"status": "ok", "updated_at": int(time.time()), **windows}
-                self.cache[binary] = (time.monotonic(), value)
-                return value
-            except (OSError, RuntimeError, TimeoutError, ValueError, BrokenPipeError) as exc:
+            fetch = self.fetch_claude if provider == "claude" else self.fetch_codex
+            value = fetch(binary)
+            if value.get("status") == "ok":
+                self.cache[(provider, binary)] = (time.monotonic(), value)
+            return value
+
+    def fetch_codex(self, binary: str) -> dict:
+        try:
+            if self.session is None or self.session.binary != binary or self.session.process.poll() is not None:
                 if self.session is not None:
                     self.session.close()
-                    self.session = None
-                return {"status": "error", "message": str(exc), "five_hour": None, "weekly": None}
+                self.session = CodexSession(binary)
+            response = self.session.request("account/rateLimits/read", {"excludeResetCreditDetails": True})
+            if "error" in response:
+                message = str(response["error"].get("message", ""))
+                if "authentication required" in message.lower():
+                    return {"status": "auth", "five_hour": None, "weekly": None}
+                raise RuntimeError(message or "Codex usage query failed")
+            windows = classify_windows(response.get("result") or {})
+            return {"status": "ok", "updated_at": int(time.time()), **windows}
+        except (OSError, RuntimeError, TimeoutError, ValueError, BrokenPipeError) as exc:
+            if self.session is not None:
+                self.session.close()
+                self.session = None
+            return {"status": "error", "message": str(exc), "five_hour": None, "weekly": None}
+
+    def fetch_claude(self, binary: str) -> dict:
+        auth = {"status": "auth", "five_hour": None, "weekly": None}
+        credentials = read_claude_token()
+        if credentials and credentials[1] - time.time() < TOKEN_EXPIRY_MARGIN:
+            refresh_claude_login(binary)
+            credentials = read_claude_token()
+        if not credentials or credentials[1] - time.time() < 0:
+            return auth
+        try:
+            result = fetch_claude_usage(credentials[0])
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                return auth
+            return {"status": "error", "message": f"Claude usage request failed: HTTP {exc.code}",
+                    "five_hour": None, "weekly": None}
+        except (OSError, ValueError, TimeoutError) as exc:
+            return {"status": "error", "message": str(exc), "five_hour": None, "weekly": None}
+        if not isinstance(result, dict):
+            return {"status": "error", "message": "Unexpected Claude usage response", "five_hour": None, "weekly": None}
+        return {"status": "ok", "updated_at": int(time.time()), **classify_claude(result)}
 
 
 def serve() -> None:
@@ -265,16 +389,18 @@ def main() -> None:
     parser.add_argument("command", choices=("fetch", "validate", "serve"))
     parser.add_argument("--path-uri", default="")
     parser.add_argument("--interval-ms", type=int, default=60000)
+    parser.add_argument("--provider", choices=tuple(PROVIDERS), default="codex")
     args = parser.parse_args()
     if args.command == "serve":
         serve()
     elif args.command == "validate":
         path = unquote(args.path_uri)
-        print(json.dumps({"valid": not path or validate_binary(path)}))
+        print(json.dumps({"valid": not path or PROVIDERS[args.provider]["validator"](path)}))
     else:
         try:
             answer = client_request({
                 "command": args.command,
+                "provider": args.provider,
                 "path": unquote(args.path_uri),
                 "interval_ms": args.interval_ms,
             })

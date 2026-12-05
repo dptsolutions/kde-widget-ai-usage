@@ -8,6 +8,7 @@ ColumnLayout {
     property bool compact: false
     property real compactSize: 42
     property string status: "loading"
+    property string providerName: "Codex"
     property var fiveHour: null
     property var weekly: null
     property color fiveHourColor: "#3daee9"
@@ -32,7 +33,7 @@ ColumnLayout {
 
     Kirigami.Heading {
         color: Kirigami.Theme.textColor
-        text: "Codex usage"
+        text: dashboard.providerName + " usage"
         visible: !dashboard.compact
         level: 2
         Layout.fillWidth: true
@@ -58,9 +59,9 @@ ColumnLayout {
     }
     PlasmaComponents.Label { color: Kirigami.Theme.textColor;
         visible: dashboard.status !== "ok"
-        text: dashboard.status === "missing" ? "Codex is not installed" :
-              dashboard.status === "auth" ? "Sign in to Codex to view usage" :
-              dashboard.status === "error" ? "Could not refresh Codex usage" : "Loading Codex usage…"
+        text: dashboard.status === "missing" ? (dashboard.providerName === "Claude" ? "Claude Code is not installed" : "Codex is not installed") :
+              dashboard.status === "auth" ? (dashboard.providerName === "Claude" ? "Open Claude Code to sign in" : "Sign in to Codex to view usage") :
+              dashboard.status === "error" ? "Could not refresh " + dashboard.providerName + " usage" : "Loading " + dashboard.providerName + " usage…"
         wrapMode: Text.WordWrap
         Layout.alignment: Qt.AlignHCenter
     }
