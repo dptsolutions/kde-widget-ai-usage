@@ -23,7 +23,7 @@ from urllib.parse import unquote
 
 FIVE_HOURS = 300
 WEEK = 10080
-DEFAULT_PATHS = (
+CODEX_DEFAULT_PATHS = (
     "~/.local/bin/codex",
     "~/.npm-global/bin/codex",
     "/usr/local/bin/codex",
@@ -79,13 +79,13 @@ def validate_claude_binary(path: str) -> bool:
 
 
 PROVIDERS = {
-    "codex": {"name": "codex", "default_paths": DEFAULT_PATHS, "validator": validate_binary},
+    "codex": {"name": "codex", "default_paths": CODEX_DEFAULT_PATHS, "validator": validate_binary},
     "claude": {"name": "claude", "default_paths": CLAUDE_DEFAULT_PATHS, "validator": validate_claude_binary},
 }
 
 
 def resolve_binary(custom_path: str, validator=validate_binary, name: str = "codex",
-                   default_paths=DEFAULT_PATHS) -> str | None:
+                   default_paths=CODEX_DEFAULT_PATHS) -> str | None:
     if custom_path:
         return str(Path(custom_path).expanduser()) if validator(custom_path) else None
     candidates = [shutil.which(name), *(str(Path(p).expanduser()) for p in default_paths)]
