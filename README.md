@@ -32,7 +32,13 @@ kpackagetool5 --type Plasma/Applet --install dist/ai-usage-plasma5.plasmoid
 kpackagetool6 --type Plasma/Applet --install dist/ai-usage-plasma6.plasmoid
 ```
 
-Add **AI usage** from Plasma's widget picker to a panel or the desktop. To update an existing installation, use `--upgrade` instead of `--install`, then restart Plasma or log out and back in if QML is cached. Earlier "Codex usage" installs upgrade in place; the plugin id is unchanged.
+Add **AI usage** from Plasma's widget picker to a panel or the desktop. To update an existing installation, use `--upgrade` instead of `--install`, then restart Plasma so it reloads the widget's QML (the settings dialog picks up changes without a restart, but the panel widget keeps its cached copy):
+
+```sh
+systemctl --user restart plasma-plasmashell.service
+```
+
+Earlier "Codex usage" installs upgrade in place; the plugin id is unchanged.
 
 ## Settings
 
