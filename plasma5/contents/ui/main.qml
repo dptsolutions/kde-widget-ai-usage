@@ -15,20 +15,22 @@ Item {
     property bool fetchPending: false
     property bool refreshAfterPending: false
     property int nowSeconds: Math.floor(Date.now() / 1000)
-    readonly property string helperPath: decodeURIComponent(Qt.resolvedUrl("../code/codex_usage.py").toString().replace(/^file:\/\//, ""))
+    readonly property string helperPath: decodeURIComponent(Qt.resolvedUrl("../code/usage_bridge.py").toString().replace(/^file:\/\//, ""))
 
     Plasmoid.preferredRepresentation: Plasmoid.compactRepresentation
-    Plasmoid.toolTipMainText: "Codex usage"
+    readonly property string provider: Plasmoid.configuration.provider === "claude" ? "claude" : "codex"
+    readonly property string providerName: provider === "claude" ? "Claude" : "Codex"
+    Plasmoid.toolTipMainText: providerName + " usage"
 
     function quote(value) { return "'" + value.replace(/'/g, "'\"'\"'") + "'" }
     function encoded(value) { return encodeURIComponent(value).replace(/[!'()*]/g, function(c) { return "%" + c.charCodeAt(0).toString(16).toUpperCase() }) }
     function command(action, path, interval) {
-        return "/usr/bin/python3 " + quote(helperPath) + " " + action + " --path-uri " + quote(encoded(path)) + " --interval-ms " + interval
+        return "/usr/bin/python3 " + quote(helperPath) + " " + action + " --path-uri " + quote(encoded(path)) + " --interval-ms " + interval + " --provider " + provider
     }
     function fetchUsage() {
         if (fetchPending) return
         fetchPending = true
-        executable.connectSource(command("fetch", Plasmoid.configuration.codexPath || "", Plasmoid.configuration.refreshInterval || 60000))
+        executable.connectSource(command("fetch", (provider === "claude" ? Plasmoid.configuration.claudePath : Plasmoid.configuration.codexPath) || "", Plasmoid.configuration.refreshInterval || 60000))
     }
     function openSettings() { Plasmoid.action("configure").trigger() }
 
@@ -70,10 +72,15 @@ Item {
     Connections {
         target: Plasmoid.configuration
         function onCodexPathChanged() { root.configurationChanged() }
+        function onClaudePathChanged() { root.configurationChanged() }
+        function onProviderChanged() { root.configurationChanged() }
         function onRefreshIntervalChanged() { root.configurationChanged() }
     }
     function configurationChanged() {
         status = "loading"
+        fiveHour = null
+        weekly = null
+        stale = false
         if (fetchPending) refreshAfterPending = true
         else fetchUsage()
     }
@@ -90,6 +97,7 @@ Item {
             compact: true
             compactSize: parent.height
             status: root.status
+            providerName: root.providerName
             fiveHourColor: Plasmoid.configuration.fiveHourColor.a > 0 ? Plasmoid.configuration.fiveHourColor : defaultColors.colors[0]
             weeklyColor: Plasmoid.configuration.weeklyColor.a > 0 ? Plasmoid.configuration.weeklyColor : defaultColors.colors[1]
             fiveHour: root.fiveHour
@@ -108,6 +116,7 @@ Item {
             anchors.fill: parent
             anchors.margins: Kirigami.Units.smallSpacing
             status: root.status
+            providerName: root.providerName
             fiveHourColor: Plasmoid.configuration.fiveHourColor.a > 0 ? Plasmoid.configuration.fiveHourColor : defaultColors.colors[0]
             weeklyColor: Plasmoid.configuration.weeklyColor.a > 0 ? Plasmoid.configuration.weeklyColor : defaultColors.colors[1]
             fiveHour: root.fiveHour

@@ -1,11 +1,11 @@
 {
   "KPlugin": {
     "Id": "com.dptsolutions.ai_subscription_usage",
-    "Name": "Codex usage",
-    "Description": "Codex five-hour and weekly usage",
+    "Name": "AI usage",
+    "Description": "Five-hour and weekly usage for Codex or Claude",
     "Icon": "view-statistics",
     "Category": "System Information",
-    "Version": "0.1.0",
+    "Version": "0.2.0",
     "License": "MIT"
   },
   "KPackageStructure": "Plasma/Applet",
