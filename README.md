@@ -54,6 +54,6 @@ The Python bridge runs in the user session and is shared by all widget instances
 
 ## Development
 
-Run `python3 -m unittest discover -s tests -v` for the reader tests. The Plasma 5 and Plasma 6 QML entry points are in `plasma5/contents/ui/main.qml` and `plasma6/contents/ui/main.qml`. `usage_bridge.py` at the repository root is authoritative; `package.py` copies it into both packages before creating the archives.
+Run `python3 -m unittest discover -s tests -v` for the reader tests. The Plasma 5 and Plasma 6 QML entry points are in `plasma5/contents/ui/main.qml` and `plasma6/contents/ui/main.qml`. `usage_bridge.py` at the repository root is the only copy in git; `package.py` copies it into `plasma5/contents/code/` and `plasma6/contents/code/` (both git-ignored) before creating the archives, so run it before installing or testing from either package directory.
 
 Plasma 6 layout and integration still need a live Plasma 6 environment for verification.
