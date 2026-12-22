@@ -18,7 +18,9 @@ The widget reads the CLI's `account/rateLimits/read` app-server response. It doe
 
 The widget reads the OAuth access token from `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR/.credentials.json`) and requests `https://api.anthropic.com/api/oauth/usage`, the endpoint behind Claude Code's `/usage` screen. The token is sent only to `api.anthropic.com`. **This endpoint is undocumented and may change or stop working without notice.**
 
-The widget never writes the credentials file. When the token is expired or about to expire, it runs `claude auth status`, which lets Claude Code refresh its own sign-in, then reads the file again. If the token is still invalid, the widget shows **Open Claude Code to sign in**.
+The widget never writes the credentials file. When the token is expired or about to expire, it briefly starts Claude Code without sending a prompt, which lets Claude Code refresh its own sign-in without using any of your plan, then reads the file again. (`claude auth status` does not refresh an expired token.) If the token is still invalid, the widget shows **Open Claude Code to sign in** and tries the refresh again after five minutes; a new sign-in is picked up on the next poll.
+
+Claude Desktop keeps a separate sign-in, so using it does not refresh this token.
 
 Claude usage is requested at most once a minute, whatever the refresh interval setting.
 

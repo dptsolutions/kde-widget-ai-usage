@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import sys
 import tempfile
 import time
 import unittest
@@ -157,6 +158,57 @@ class ClaudeTests(unittest.TestCase):
                 patch.object(usage_bridge, "fetch_claude_usage") as fetch:
             self.assertEqual(self.fetch()["status"], "auth")
         fetch.assert_not_called()
+
+    def test_failed_refresh_is_not_retried_on_every_poll(self):
+        self.write_credentials(expires_in=-10)
+        bridge = usage_bridge.Bridge()
+        request = {"command": "fetch", "provider": "claude", "path": ""}
+        with patch.object(usage_bridge, "refresh_claude_login") as refresh, \
+                patch.object(usage_bridge, "fetch_claude_usage", return_value=CLAUDE_PAYLOAD):
+            self.assertEqual(bridge.handle(request)["status"], "auth")
+            self.assertEqual(bridge.handle(request)["status"], "auth")
+            refresh.assert_called_once()
+            bridge.claude_refresh_after = time.monotonic() - 1
+            bridge.handle(request)
+            self.assertEqual(refresh.call_count, 2)
+            self.write_credentials("token-b")
+            self.assertEqual(bridge.handle(request)["status"], "ok")
+
+    def write_fake_claude(self, body):
+        script = Path(self.directory.name) / "claude"
+        script.write_text(f"#!{sys.executable}\nimport json, os, sys, time\n"
+                          "path = os.path.join(os.environ['CLAUDE_CONFIG_DIR'], '.credentials.json')\n" + body)
+        script.chmod(0o755)
+        return str(script)
+
+    def test_refresh_sends_only_initialize_and_waits_for_saved_token(self):
+        self.write_credentials(expires_in=-10)
+        binary = self.write_fake_claude("""
+request = json.loads(sys.stdin.readline())
+print(json.dumps({"type": "control_response", "response": {"subtype": "success"}}), flush=True)
+time.sleep(0.5)
+with open(path, "w") as output:
+    json.dump({"claudeAiOauth": {"accessToken": "token-b", "expiresAt": (time.time() + 3600) * 1000}}, output)
+with open(path + ".log", "w") as output:
+    json.dump({"request": request, "rest": sys.stdin.read(), "args": sys.argv[1:],
+               "key": os.environ.get("ANTHROPIC_API_KEY")}, output)
+""")
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test-key"}):
+            usage_bridge.refresh_claude_login(binary)
+        self.assertEqual(usage_bridge.read_claude_token()[0], "token-b")
+        log = json.loads((Path(self.directory.name) / ".credentials.json.log").read_text())
+        self.assertEqual(log["request"]["request"], {"subtype": "initialize"})
+        self.assertEqual(log["rest"], "")
+        self.assertEqual(log["args"], list(usage_bridge.CLAUDE_REFRESH_ARGS))
+        self.assertIsNone(log["key"])
+
+    def test_refresh_survives_broken_claude(self):
+        self.write_credentials(expires_in=-10)
+        usage_bridge.refresh_claude_login(str(Path(self.directory.name) / "missing"))
+        usage_bridge.refresh_claude_login(self.write_fake_claude("sys.exit(1)\n"))
+        with patch.object(usage_bridge, "CLAUDE_REFRESH_TIMEOUT", 0.5):
+            usage_bridge.refresh_claude_login(self.write_fake_claude("sys.stdin.read()\n"))
+        self.assertEqual(usage_bridge.read_claude_token()[0], "token-a")
 
     def test_short_interval_is_clamped_for_claude(self):
         self.write_credentials()

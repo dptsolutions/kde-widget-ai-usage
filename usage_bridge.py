@@ -42,6 +42,16 @@ CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 CLAUDE_HEADERS = {"anthropic-beta": "oauth-2025-04-20", "User-Agent": "ai-usage-widget/0.2"}
 CLAUDE_MIN_INTERVAL = 60
 TOKEN_EXPIRY_MARGIN = 60
+CLAUDE_REFRESH_ARGS = (
+    "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    # Leave no transcript, and skip the user's hooks and MCP servers.
+    "--no-session-persistence", "--setting-sources", "", "--strict-mcp-config",
+)
+CLAUDE_AUTH_OVERRIDES = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
+# Together with stopping the process and the usage request, these stay within the client's 30 seconds.
+CLAUDE_REFRESH_TIMEOUT = 12
+CLAUDE_REFRESH_SAVE_WAIT = 5
+CLAUDE_REFRESH_RETRY = 300
 
 
 def runtime_socket() -> Path:
@@ -158,15 +168,60 @@ def fetch_claude_usage(token: str) -> dict:
         return json.loads(response.read().decode())
 
 
+def claude_token_is_fresh() -> bool:
+    credentials = read_claude_token()
+    return credentials is not None and credentials[1] - time.time() >= TOKEN_EXPIRY_MARGIN
+
+
 def refresh_claude_login(binary: str) -> None:
-    """Let Claude Code refresh its own OAuth token; the widget never writes credentials."""
+    """Let Claude Code refresh its own OAuth token; the widget never writes credentials.
+
+    `claude auth status` reports an expired token as signed in without refreshing it. Starting a
+    session does refresh it, so start one, send only the initialize request (no prompt, so no plan
+    usage), and wait for the new token to be saved.
+    """
+    # These would make Claude Code bypass the stored sign-in that needs refreshing.
+    env = {key: value for key, value in os.environ.items() if key not in CLAUDE_AUTH_OVERRIDES}
     try:
-        subprocess.run(
-            [binary, "auth", "status"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=15, check=False,
+        process = subprocess.Popen(
+            [binary, *CLAUDE_REFRESH_ARGS], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, bufsize=0, env=env, cwd=runtime_socket().parent,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, RuntimeError):
+        return
+    try:
+        assert process.stdin is not None and process.stdout is not None
+        request = {"type": "control_request", "request_id": "1", "request": {"subtype": "initialize"}}
+        process.stdin.write((json.dumps(request) + "\n").encode())
+        deadline = time.monotonic() + CLAUDE_REFRESH_TIMEOUT
+        initialized = False
+        buffer = b""
+        while time.monotonic() < deadline and not (initialized and claude_token_is_fresh()):
+            if not select.select([process.stdout], [], [], 0.2)[0]:
+                continue
+            chunk = os.read(process.stdout.fileno(), 65536)
+            if not chunk:
+                break
+            *lines, buffer = (buffer + chunk).split(b"\n")
+            if not initialized and any(b'"control_response"' in line for line in lines):
+                initialized = True
+                deadline = min(deadline, time.monotonic() + CLAUDE_REFRESH_SAVE_WAIT)
+    except OSError:
         pass
+    finally:
+        stop_claude(process)
+
+
+def stop_claude(process: subprocess.Popen) -> None:
+    """Close stdin and let Claude Code exit by itself, so a token being saved is not lost."""
+    for stop, timeout in ((None, 3), (process.terminate, 2), (process.kill, None)):
+        if stop is not None:
+            stop()
+        try:
+            process.communicate(timeout=timeout)
+            return
+        except subprocess.TimeoutExpired:
+            continue
 
 
 class CodexSession:
@@ -234,6 +289,7 @@ class Bridge:
         self.session: CodexSession | None = None
         self.cache: dict[tuple[str, str], tuple[float, dict]] = {}
         self.validation_cache: dict[tuple[str, str], tuple[tuple[int, int, int, int], bool]] = {}
+        self.claude_refresh_after = 0.0
         self.last_access = time.monotonic()
 
     def cached_validation(self, path: str, validator=validate_binary) -> bool:
@@ -301,9 +357,11 @@ class Bridge:
     def fetch_claude(self, binary: str) -> dict:
         auth = {"status": "auth", "five_hour": None, "weekly": None}
         credentials = read_claude_token()
-        if credentials and credentials[1] - time.time() < TOKEN_EXPIRY_MARGIN:
+        if credentials and not claude_token_is_fresh() and time.monotonic() >= self.claude_refresh_after:
             refresh_claude_login(binary)
             credentials = read_claude_token()
+            # A failed refresh is not repeated on every poll; a new sign-in is still picked up at once.
+            self.claude_refresh_after = 0.0 if claude_token_is_fresh() else time.monotonic() + CLAUDE_REFRESH_RETRY
         if not credentials or credentials[1] - time.time() < 0:
             return auth
         try:
